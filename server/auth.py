@@ -56,22 +56,45 @@ class AuthManager:
         self.seed_default_accounts()
 
     def _test_and_setup_postgres(self):
-        """Kiểm tra và tự động tạo database trong PostgreSQL nếu chưa tồn tại."""
-        # Kết nối tới database mặc định postgres để kiểm tra database dự án
-        conn = psycopg2.connect(
-            host=config.DB_HOST,
-            port=config.DB_PORT,
-            user=config.DB_USER,
-            password=config.DB_PASSWORD,
-            dbname='postgres'
-        )
-        conn.autocommit = True
-        cur = conn.cursor()
-        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (self.db_name,))
-        if not cur.fetchone():
-            cur.execute(f'CREATE DATABASE "{self.db_name}";')
-            print(f"[AUTH] ✨ Đã tạo mới cơ sở dữ liệu '{self.db_name}' trên PostgreSQL.")
-        conn.close()
+        """Kiểm tra kết nối trực tiếp tới database dự án; chỉ tạo mới nếu chưa tồn tại."""
+        try:
+            conn = psycopg2.connect(
+                host=config.DB_HOST,
+                port=config.DB_PORT,
+                user=config.DB_USER,
+                password=config.DB_PASSWORD,
+                dbname=self.db_name
+            )
+            conn.close()
+            return
+        except psycopg2.OperationalError as direct_err:
+            # Nếu lỗi không phải do thiếu database thì ném lỗi luôn
+            if f'database "{self.db_name}" does not exist' not in str(direct_err):
+                raise
+
+        # Thử kết nối tới maintenance database (postgres hoặc template1) để tạo mới
+        last_err = None
+        for maint_db in ('postgres', 'template1'):
+            try:
+                conn = psycopg2.connect(
+                    host=config.DB_HOST,
+                    port=config.DB_PORT,
+                    user=config.DB_USER,
+                    password=config.DB_PASSWORD,
+                    dbname=maint_db
+                )
+                conn.autocommit = True
+                cur = conn.cursor()
+                cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (self.db_name,))
+                if not cur.fetchone():
+                    cur.execute(f'CREATE DATABASE "{self.db_name}";')
+                    print(f"[AUTH] ✨ Đã tạo mới cơ sở dữ liệu '{self.db_name}' trên PostgreSQL.")
+                conn.close()
+                return
+            except Exception as e:
+                last_err = e
+        if last_err:
+            raise last_err
 
     def get_connection(self):
         """Khởi tạo kết nối cơ sở dữ liệu theo engine hiện hành."""
@@ -151,6 +174,30 @@ class AuthManager:
                         salt TEXT NOT NULL,
                         avatar_color TEXT NOT NULL,
                         role TEXT DEFAULT 'user',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                ''')
+                cur.execute('''
+                    CREATE TABLE IF NOT EXISTS meeting_rooms (
+                        room_code TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        host_username TEXT,
+                        is_locked INTEGER DEFAULT 0,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                ''')
+                cur.execute('''
+                    CREATE TABLE IF NOT EXISTS chat_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        room_code TEXT,
+                        sender_username TEXT NOT NULL,
+                        sender_fullname TEXT,
+                        recipient_username TEXT,
+                        message_type TEXT DEFAULT 'text',
+                        content TEXT,
+                        file_url TEXT,
+                        file_name TEXT,
+                        file_size INTEGER,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     );
                 ''')
@@ -271,6 +318,117 @@ class AuthManager:
             del self.sessions[token]
             return {"success": True, "message": "Đã đăng xuất thành công!"}
         return {"success": True, "message": "Phiên làm việc đã kết thúc."}
+
+    # ─────────────────────────────────────────────────────────────────
+    # LƯU TRỮ PHÒNG HỌP (meeting_rooms) & TIN NHẮN (chat_messages)
+    # ─────────────────────────────────────────────────────────────────
+
+    def save_meeting_room(self, room_code: str, title: str, host_username: str, is_locked: bool = False):
+        """Lưu hoặc cập nhật thông tin phòng họp vào bảng meeting_rooms."""
+        if not room_code:
+            return False
+        try:
+            lock_val = bool(is_locked) if self.engine == 'postgresql' else int(bool(is_locked))
+            with self.get_connection() as conn:
+                cur = self._get_cursor(conn)
+                cur.execute(self._format_query('''
+                    INSERT INTO meeting_rooms (room_code, title, host_username, is_locked)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (room_code) DO UPDATE SET
+                        title = EXCLUDED.title,
+                        host_username = EXCLUDED.host_username,
+                        is_locked = EXCLUDED.is_locked
+                '''), (room_code[:50], (title or room_code)[:255], (host_username or 'guest')[:50], lock_val))
+                conn.commit()
+            return True
+        except Exception as e:
+            print(f"[DB] ⚠️ Không thể lưu phòng họp '{room_code}': {e}")
+            return False
+
+    def update_room_lock(self, room_code: str, is_locked: bool):
+        """Cập nhật trạng thái khóa phòng trong bảng meeting_rooms."""
+        if not room_code:
+            return False
+        try:
+            lock_val = bool(is_locked) if self.engine == 'postgresql' else int(bool(is_locked))
+            with self.get_connection() as conn:
+                cur = self._get_cursor(conn)
+                cur.execute(self._format_query('''
+                    UPDATE meeting_rooms SET is_locked = %s WHERE room_code = %s
+                '''), (lock_val, room_code[:50]))
+                conn.commit()
+            return True
+        except Exception as e:
+            print(f"[DB] ⚠️ Không thể cập nhật trạng thái khóa phòng '{room_code}': {e}")
+            return False
+
+    def delete_meeting_room(self, room_code: str):
+        """Xóa phòng họp khỏi bảng meeting_rooms khi giải tán hoặc đóng phòng."""
+        if not room_code or room_code == 'seminar-network-lab':
+            return False
+        try:
+            with self.get_connection() as conn:
+                cur = self._get_cursor(conn)
+                cur.execute(self._format_query('''
+                    DELETE FROM meeting_rooms WHERE room_code = %s
+                '''), (room_code[:50],))
+                conn.commit()
+            return True
+        except Exception as e:
+            print(f"[DB] ⚠️ Không thể xóa phòng họp '{room_code}': {e}")
+            return False
+
+    def clear_stale_meeting_rooms(self):
+        """Dọn các phòng tạm cũ còn sót từ phiên chạy trước khi khởi động lại Server."""
+        try:
+            with self.get_connection() as conn:
+                cur = self._get_cursor(conn)
+                cur.execute("DELETE FROM meeting_rooms WHERE room_code <> 'seminar-network-lab'")
+                conn.commit()
+            return True
+        except Exception as e:
+            print(f"[DB] ⚠️ Không thể dọn phòng cũ trong meeting_rooms: {e}")
+            return False
+
+    def save_chat_message(
+        self,
+        room_code: str,
+        sender_username: str,
+        sender_fullname: str = "",
+        recipient_username: str = None,
+        message_type: str = "text",
+        content: str = "",
+        file_url: str = None,
+        file_name: str = None,
+        file_size: int = None
+    ):
+        """Lưu tin nhắn công khai / riêng tư / tệp đính kèm vào bảng chat_messages."""
+        try:
+            with self.get_connection() as conn:
+                cur = self._get_cursor(conn)
+                cur.execute(self._format_query('''
+                    INSERT INTO chat_messages (
+                        room_code, sender_username, sender_fullname,
+                        recipient_username, message_type, content,
+                        file_url, file_name, file_size
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                '''), (
+                    (room_code or 'seminar-network-lab')[:50],
+                    (sender_username or 'unknown')[:50],
+                    (sender_fullname or sender_username or '')[:100],
+                    recipient_username[:50] if recipient_username else None,
+                    (message_type or 'text')[:20],
+                    content or '',
+                    file_url,
+                    file_name[:255] if file_name else None,
+                    int(file_size) if file_size is not None else None
+                ))
+                conn.commit()
+            return True
+        except Exception as e:
+            print(f"[DB] ⚠️ Không thể lưu tin nhắn vào chat_messages: {e}")
+            return False
 
 # Khởi tạo singleton auth_manager
 auth_manager = AuthManager()

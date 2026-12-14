@@ -7,6 +7,7 @@ cách ly tin nhắn và người tham gia theo từng phòng riêng biệt.
 import string
 import secrets
 from datetime import datetime
+from server.auth import auth_manager
 
 def generate_meet_code() -> str:
     """Sinh mã cuộc họp ngẫu nhiên chuẩn phong cách Google Meet: abc-defg-hij."""
@@ -79,6 +80,13 @@ class RoomManager:
             host_fullname="Ban Quản Trị Seminar"
         )
         self.rooms[default_room.code] = default_room
+        auth_manager.clear_stale_meeting_rooms()
+        auth_manager.save_meeting_room(
+            room_code=default_room.code,
+            title=default_room.title,
+            host_username=default_room.host_username,
+            is_locked=default_room.is_locked
+        )
 
     def create_room(self, title: str, host_username: str, host_fullname: str = "", custom_code: str = None) -> MeetingRoom:
         """Tạo một phòng họp mới."""
@@ -98,6 +106,12 @@ class RoomManager:
             host_fullname=host_fullname
         )
         self.rooms[code] = room
+        auth_manager.save_meeting_room(
+            room_code=room.code,
+            title=room.title,
+            host_username=room.host_username,
+            is_locked=room.is_locked
+        )
         return room
 
     def get_room(self, code: str) -> MeetingRoom:
@@ -113,12 +127,13 @@ class RoomManager:
         return room
 
     def delete_room(self, code: str) -> bool:
-        """Hủy/ngắt một phòng họp khỏi hệ thống."""
+        """Hủy/ngắt một phòng họp khỏi hệ thống và xóa khỏi cơ sở dữ liệu."""
         if not code:
             return False
         code = code.strip().lower()
         if code in self.rooms:
             del self.rooms[code]
+            auth_manager.delete_meeting_room(code)
             return True
         return False
 
@@ -132,6 +147,7 @@ class RoomManager:
         ]
         for c in expired_rooms:
             del self.rooms[c]
+            auth_manager.delete_meeting_room(c)
 
         # Trả về các phòng có người online hoặc phòng mới được tạo trong ngày
         return [r.to_dict() for r in self.rooms.values()]

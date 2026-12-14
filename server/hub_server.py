@@ -287,7 +287,7 @@ class DualChatHub:
         await self._notify_admins('STATS_UPDATE', self.get_stats())
         return session
 
-    async def handle_join(self, session, username, room_code="seminar-network-lab", token=None):
+    async def handle_join(self, session, username, room_code="seminar-network-lab", token=None, fullname=None):
         """Xử lý đăng ký tên người dùng (lệnh JOIN) vào phòng họp cụ thể."""
         room_code = (room_code or getattr(session, 'room_code', 'seminar-network-lab')).strip().lower()
         session.room_code = room_code
@@ -299,10 +299,12 @@ class DualChatHub:
         if token:
             user_info = auth_manager.get_user_by_token(token)
             if user_info:
-                session.fullname = user_info.get('fullname')
+                session.fullname = (fullname or '').strip() or user_info.get('fullname')
                 session.avatar_color = user_info.get('avatar_color')
                 if user_info.get('username') == room.host_username or user_info.get('role') in ['admin', 'host']:
                     session.is_host = True
+        elif fullname and fullname.strip():
+            session.fullname = fullname.strip()
 
         # Kiểm tra nếu phòng đang bị khóa bởi Host
         if (room.is_locked or self.is_room_locked) and not session.is_host:
@@ -420,6 +422,23 @@ class DualChatHub:
         if room:
             room.add_chat(msg_payload)
 
+        # Lưu lịch sử tin nhắn công khai / tệp đính kèm vào CSDL (chat_messages)
+        if attachment:
+            msg_kind = 'image' if attachment.get('is_image') else 'file'
+        else:
+            msg_kind = 'text'
+        auth_manager.save_chat_message(
+            room_code=session.room_code,
+            sender_username=session.username,
+            sender_fullname=session.fullname or session.username,
+            recipient_username=None,
+            message_type=msg_kind,
+            content=content,
+            file_url=attachment.get('url') if attachment else None,
+            file_name=attachment.get('name') if attachment else None,
+            file_size=attachment.get('size') if attachment else None
+        )
+
         # Phát cho các client trong cùng phòng
         await self.broadcast(MSG_MSG, msg_payload, room_code=session.room_code)
 
@@ -528,6 +547,23 @@ class DualChatHub:
             "room": session.room_code
         }
         await self.send_to_session(session, MSG_PRIVATE, dm_sender)
+
+        # Lưu lịch sử tin nhắn riêng 1-1 vào CSDL (chat_messages)
+        if attachment:
+            pm_kind = 'private_image' if attachment.get('is_image') else 'private_file'
+        else:
+            pm_kind = 'private'
+        auth_manager.save_chat_message(
+            room_code=session.room_code,
+            sender_username=session.username,
+            sender_fullname=sender_fullname,
+            recipient_username=target_session.username,
+            message_type=pm_kind,
+            content=content,
+            file_url=attachment.get('url') if attachment else None,
+            file_name=attachment.get('name') if attachment else None,
+            file_size=attachment.get('size') if attachment else None
+        )
 
         # Thông báo Admin
         await self._notify_admins('MESSAGE', {
@@ -667,6 +703,14 @@ class DualChatHub:
         }
 
         await self.send_to_session(session, MSG_PRIVATE, msg_payload)
+        auth_manager.save_chat_message(
+            room_code=getattr(session, 'room_code', 'seminar-network-lab'),
+            sender_username='admin',
+            sender_fullname='QUẢN TRỊ VIÊN SERVER',
+            recipient_username=session.username or f"client_{client_id}",
+            message_type='admin_dm',
+            content=text
+        )
         self.log(f"🔒 [ADMIN -> #{client_id} '{session.username}']: {text}", tag='PRIVATE')
         return True, f"Đã gửi tin nhắn tới #{client_id}"
 
@@ -761,6 +805,7 @@ class DualChatHub:
             return False, f"Không tìm thấy phòng '{room_code}'"
 
         room.is_locked = not room.is_locked
+        auth_manager.update_room_lock(room_code, room.is_locked)
         state_text = "🔒 ĐÃ KHÓA PHÒNG" if room.is_locked else "🔓 ĐÃ MỞ KHÓA PHÒNG"
         self.log(f"🛡️ [HOST CONTROL] Phòng [{room_code}] {state_text}", tag='SYSTEM')
 
@@ -881,9 +926,10 @@ async def websocket_client_handler(request):
 
                 if msg_type == MSG_JOIN:
                     username = data.get('username')
+                    fullname = data.get('fullname')
                     req_room = data.get('room', session.room_code)
                     req_token = data.get('token', token)
-                    await hub.handle_join(session, username, room_code=req_room, token=req_token)
+                    await hub.handle_join(session, username, room_code=req_room, token=req_token, fullname=fullname)
 
                 elif msg_type == MSG_MSG:
                     content = data.get('content')
