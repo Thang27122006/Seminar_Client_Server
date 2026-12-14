@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/css/room.css?v=4.1">
+  <link rel="stylesheet" href="/css/room.css?v=4.2">
 </head>
 <body class="meet-in-call-body">
 
@@ -483,72 +483,94 @@
   </div>
 
   <!-- =================================================================== -->
-  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ (GOOGLE MEET AUTH DIALOG)                 -->
+  <!-- MODAL ĐĂNG NHẬP RIÊNG BIỆT                                          -->
   <!-- =================================================================== -->
-  <div class="gm-modal-overlay hidden" id="modalAuth">
+  <div class="gm-modal-overlay hidden" id="modalLogin">
     <div class="gm-modal-card">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
         <div style="display:flex; align-items:center; gap:8px;">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8ab4f8" stroke-width="2">
             <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
             <circle cx="12" cy="7" r="4"></circle>
           </svg>
-          <h3 style="margin:0; font-size:1.2rem; font-weight:500; color:#fff;">Tài Khoản Meet Desktop</h3>
+          <h3 style="margin:0; font-size:1.2rem; font-weight:500; color:#fff;">Đăng Nhập Tài Khoản</h3>
         </div>
-        <button class="btn-icon-close-modal" id="btnCloseAuth">&times;</button>
+        <button class="btn-icon-close-modal" id="btnCloseLogin" title="Đóng">&times;</button>
       </div>
 
-      <!-- Tab Chuyển Đổi Đăng Nhập / Đăng Ký -->
-      <div class="auth-tabs-row">
-        <button class="auth-tab-btn active" id="tabLogin">Đăng Nhập</button>
-        <button class="auth-tab-btn" id="tabRegister">Đăng Ký Tài Khoản</button>
-      </div>
-
-      <!-- Form Đăng Nhập -->
       <form id="formLogin" class="auth-form-box">
         <div id="loginAlert" class="auth-alert-box hidden"></div>
         <div class="auth-form-group">
-          <label>Tên đăng nhập (Username) hoặc Email:</label>
+          <label for="loginUsername">Tên đăng nhập (Username) hoặc Email:</label>
           <input type="text" id="loginUsername" class="auth-input-field" placeholder="Ví dụ: admin hoặc sinhvien1" required>
         </div>
         <div class="auth-form-group">
-          <label>Mật khẩu:</label>
+          <label for="loginPassword">Mật khẩu:</label>
           <input type="password" id="loginPassword" class="auth-input-field" placeholder="••••••••" required>
         </div>
         <button type="submit" class="btn-auth-submit" id="btnSubmitLogin">Đăng Nhập Ngay</button>
       </form>
 
-      <!-- Form Đăng Ký -->
-      <form id="formRegister" class="auth-form-box hidden">
+      <div class="auth-switch-footer">
+        Chưa có tài khoản?
+        <button type="button" class="auth-switch-link" id="btnSwitchToRegister">Đăng ký ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- MODAL ĐĂNG KÝ RIÊNG BIỆT                                            -->
+  <!-- =================================================================== -->
+  <div class="gm-modal-overlay hidden" id="modalRegister">
+    <div class="gm-modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8ab4f8" stroke-width="2">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+            <circle cx="8.5" cy="7" r="4"></circle>
+            <line x1="20" y1="8" x2="20" y2="14"></line>
+            <line x1="23" y1="11" x2="17" y2="11"></line>
+          </svg>
+          <h3 style="margin:0; font-size:1.2rem; font-weight:500; color:#fff;">Đăng Ký Tài Khoản</h3>
+        </div>
+        <button class="btn-icon-close-modal" id="btnCloseRegister" title="Đóng">&times;</button>
+      </div>
+
+      <form id="formRegister" class="auth-form-box">
         <div id="registerAlert" class="auth-alert-box hidden"></div>
         <div class="auth-form-group">
-          <label>Họ và tên hiển thị trong cuộc họp:</label>
+          <label for="regFullname">Họ và tên hiển thị trong cuộc họp:</label>
           <input type="text" id="regFullname" class="auth-input-field" placeholder="Ví dụ: Trần Minh Thắng" required>
         </div>
         <div class="auth-form-group">
-          <label>Tên tài khoản đăng nhập (Username):</label>
+          <label for="regUsername">Tên tài khoản đăng nhập (Username):</label>
           <input type="text" id="regUsername" class="auth-input-field" placeholder="Chữ thường không dấu (ví dụ: minhthang)" required>
         </div>
         <div class="auth-form-group">
-          <label>Email liên hệ (tùy chọn):</label>
+          <label for="regEmail">Email liên hệ (tùy chọn):</label>
           <input type="email" id="regEmail" class="auth-input-field" placeholder="thang@student.edu.vn">
         </div>
         <div class="auth-form-group">
-          <label>Mật khẩu:</label>
+          <label for="regPassword">Mật khẩu:</label>
           <input type="password" id="regPassword" class="auth-input-field" placeholder="Tối thiểu 4 ký tự" required>
         </div>
         <div class="auth-form-group">
-          <label>Xác nhận lại mật khẩu:</label>
+          <label for="regConfirmPassword">Xác nhận lại mật khẩu:</label>
           <input type="password" id="regConfirmPassword" class="auth-input-field" placeholder="Nhập lại mật khẩu" required>
         </div>
         <button type="submit" class="btn-auth-submit" id="btnSubmitRegister">Đăng Ký &amp; Đăng Nhập</button>
       </form>
+
+      <div class="auth-switch-footer">
+        Đã có tài khoản?
+        <button type="button" class="auth-switch-link" id="btnSwitchToLogin">Đăng nhập ngay</button>
+      </div>
     </div>
   </div>
 
   <!-- Scripts -->
-  <script src="/js/auth.js?v=5.2"></script>
-  <script src="/js/sound_fx.js?v=5.2"></script>
-  <script src="/js/meet_room.js?v=5.2"></script>
+  <script src="/js/auth.js?v=5.3"></script>
+  <script src="/js/sound_fx.js?v=5.3"></script>
+  <script src="/js/meet_room.js?v=5.6"></script>
 </body>
 </html>

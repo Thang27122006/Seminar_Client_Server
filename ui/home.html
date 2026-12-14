@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/css/home.css">
+  <link rel="stylesheet" href="/css/home.css?v=5.3">
 </head>
 <body class="meet-home-body">
 
@@ -259,63 +259,81 @@
   </div>
 
   <!-- =================================================================== -->
-  <!-- 4. MODAL ĐĂNG NHẬP / ĐĂNG KÝ (GOOGLE & ZOOM AUTH STYLE) -->
+  <!-- 4. MODAL ĐĂNG NHẬP RIÊNG BIỆT                                       -->
   <!-- =================================================================== -->
-  <div class="gm-modal-overlay hidden" id="modalAuth">
+  <div class="gm-modal-overlay hidden" id="modalLogin">
     <div class="gm-modal-card" style="max-width:420px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-        <h3 style="margin:0; font-size:1.3rem; font-weight:500;">Tài khoản NetSphere</h3>
-        <button class="btn-icon-gm" id="btnCloseAuth" style="margin-right:-8px;">&times;</button>
+      <div class="auth-modal-header">
+        <h3 class="auth-modal-title">Đăng nhập NetSphere</h3>
+        <button class="btn-icon-gm" id="btnCloseLogin" style="margin-right:-8px;" title="Đóng">&times;</button>
       </div>
 
-      <!-- Tab Chuyển Đổi Đăng Nhập / Đăng Ký -->
-      <div style="display:flex; border-bottom:1px solid var(--gm-border); margin-bottom:16px;">
-        <button class="btn-join-google active" id="tabLogin" style="flex:1; border-radius:0; border-bottom:2px solid var(--gm-blue-dark);">Đăng Nhập</button>
-        <button class="btn-join-google" id="tabRegister" style="flex:1; border-radius:0;">Đăng Ký</button>
-      </div>
-
-      <!-- Form Đăng Nhập -->
-      <form id="formLogin" style="display:flex; flex-direction:column; gap:14px;">
-        <div id="loginAlert" style="color:var(--gm-red); font-size:0.85rem;" class="hidden"></div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:6px;">Tên đăng nhập / Email:</label>
+      <form id="formLogin" class="auth-form-box">
+        <div id="loginAlert" class="auth-alert-box hidden"></div>
+        <div class="auth-form-group">
+          <label for="loginUsername">Tên đăng nhập / Email:</label>
           <input type="text" id="loginUsername" class="input-code-google" style="padding-left:14px;" placeholder="admin hoặc sinhvien1" required>
         </div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:6px;">Mật khẩu:</label>
+        <div class="auth-form-group">
+          <label for="loginPassword">Mật khẩu:</label>
           <input type="password" id="loginPassword" class="input-code-google" style="padding-left:14px;" placeholder="••••••••" required>
         </div>
         <button type="submit" class="btn-new-meeting-google" style="margin-top:6px; justify-content:center;">Đăng Nhập</button>
       </form>
 
-      <!-- Form Đăng Ký -->
-      <form id="formRegister" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div id="registerAlert" style="color:var(--gm-red); font-size:0.85rem;" class="hidden"></div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:4px;">Họ và tên hiển thị:</label>
+      <div class="auth-switch-footer">
+        Chưa có tài khoản?
+        <button type="button" class="auth-switch-link" id="btnSwitchToRegister">Đăng ký ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 5. MODAL ĐĂNG KÝ RIÊNG BIỆT                                         -->
+  <!-- =================================================================== -->
+  <div class="gm-modal-overlay hidden" id="modalRegister">
+    <div class="gm-modal-card" style="max-width:420px;">
+      <div class="auth-modal-header">
+        <h3 class="auth-modal-title">Đăng ký tài khoản</h3>
+        <button class="btn-icon-gm" id="btnCloseRegister" style="margin-right:-8px;" title="Đóng">&times;</button>
+      </div>
+
+      <form id="formRegister" class="auth-form-box">
+        <div id="registerAlert" class="auth-alert-box hidden"></div>
+        <div class="auth-form-group">
+          <label for="regFullname">Họ và tên hiển thị:</label>
           <input type="text" id="regFullname" class="input-code-google" style="padding-left:14px;" placeholder="Nguyễn Văn A" required>
         </div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:4px;">Tên đăng nhập (Username):</label>
+        <div class="auth-form-group">
+          <label for="regUsername">Tên đăng nhập (Username):</label>
           <input type="text" id="regUsername" class="input-code-google" style="padding-left:14px;" placeholder="nguyenvana" required>
         </div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:4px;">Mật khẩu:</label>
+        <div class="auth-form-group">
+          <label for="regEmail">Email liên hệ (tùy chọn):</label>
+          <input type="email" id="regEmail" class="input-code-google" style="padding-left:14px;" placeholder="email@student.edu.vn">
+        </div>
+        <div class="auth-form-group">
+          <label for="regPassword">Mật khẩu:</label>
           <input type="password" id="regPassword" class="input-code-google" style="padding-left:14px;" placeholder="Tối thiểu 4 ký tự" required>
         </div>
-        <div>
-          <label style="font-size:0.85rem; color:var(--gm-text-secondary); display:block; margin-bottom:4px;">Xác nhận mật khẩu:</label>
+        <div class="auth-form-group">
+          <label for="regConfirmPassword">Xác nhận mật khẩu:</label>
           <input type="password" id="regConfirmPassword" class="input-code-google" style="padding-left:14px;" placeholder="Nhập lại mật khẩu" required>
         </div>
         <button type="submit" class="btn-new-meeting-google" style="margin-top:6px; justify-content:center;">Đăng Ký &amp; Đăng Nhập</button>
       </form>
+
+      <div class="auth-switch-footer">
+        Đã có tài khoản?
+        <button type="button" class="auth-switch-link" id="btnSwitchToLogin">Đăng nhập ngay</button>
+      </div>
     </div>
   </div>
 
   <div id="toastContainer" style="position:fixed; bottom:24px; left:24px; z-index:9999; display:flex; flex-direction:column; gap:8px;"></div>
 
   <!-- Scripts -->
-  <script src="/js/auth.js?v=5.2"></script>
-  <script src="/js/home.js?v=5.2"></script>
+  <script src="/js/auth.js?v=5.3"></script>
+  <script src="/js/home.js?v=5.3"></script>
 </body>
 </html>

@@ -35,7 +35,9 @@
     // Remote Participants
     participants: new Map(), // username -> user object
     avatarColors: new Map(), // key -> { initial, color }
-    peerConnections: new Map(), // key -> RTCPeerConnection
+    peerConnections: new Map(), // key -> RTCPeerConnection (Screen Share)
+    mediaPeers: new Map(), // key -> RTCPeerConnection (Mic + Camera P2P)
+    remoteStreams: new Map(), // username -> MediaStream (Remote Mic + Camera)
     remoteScreenStream: null,
 
     // UI
@@ -81,11 +83,13 @@
     btnGrJoinNow: document.getElementById('btnGrJoinNow'),
     btnGrPresent: document.getElementById('btnGrPresent'),
 
-    // Modal Auth (Đăng nhập / Đăng ký)
-    modalAuth: document.getElementById('modalAuth'),
-    btnCloseAuth: document.getElementById('btnCloseAuth'),
-    tabLogin: document.getElementById('tabLogin'),
-    tabRegister: document.getElementById('tabRegister'),
+    // Modals Auth (Tách riêng Đăng nhập & Đăng ký)
+    modalLogin: document.getElementById('modalLogin'),
+    modalRegister: document.getElementById('modalRegister'),
+    btnCloseLogin: document.getElementById('btnCloseLogin'),
+    btnCloseRegister: document.getElementById('btnCloseRegister'),
+    btnSwitchToRegister: document.getElementById('btnSwitchToRegister'),
+    btnSwitchToLogin: document.getElementById('btnSwitchToLogin'),
     formLogin: document.getElementById('formLogin'),
     formRegister: document.getElementById('formRegister'),
     loginUsername: document.getElementById('loginUsername'),
@@ -353,26 +357,78 @@
   }
 
   // ─────────────────────────────────────────────────────────────────
-  // INITIALIZE MEDIA (WEBCAM & MIC)
+  // INITIALIZE MEDIA (WEBCAM & MIC) - FALLBACK ĐỘC LẬP VIDEO / AUDIO
   // ─────────────────────────────────────────────────────────────────
   async function initLocalMedia() {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-        audio: { echoCancellation: true, noiseSuppression: true }
-      });
-      state.localStream = stream;
-      if (DOM.grVideoStream) {
-        DOM.grVideoStream.srcObject = stream;
-        DOM.grVideoStream.play().catch(() => {});
-      }
-      DOM.grAvatarPlaceholder.style.display = 'none';
-      initVoiceVolumeDetection(stream);
-    } catch (err) {
-      console.warn('Webcam/Mic not accessible, falling back to avatar placeholder:', err);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      console.warn('navigator.mediaDevices unavailable (requires localhost or HTTPS / secure origin)');
       state.mediaState.cam = false;
+      state.mediaState.mic = false;
       updateCamButtonsUI(false);
-      DOM.grAvatarPlaceholder.style.display = 'flex';
+      updateMicButtonsUI(false);
+      if (DOM.grAvatarPlaceholder) DOM.grAvatarPlaceholder.style.display = 'flex';
+      return;
+    }
+
+    let combinedStream = null;
+    try {
+      combinedStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    } catch (errBoth) {
+      console.warn('getUserMedia(video+audio) failed, trying video/audio separately:', errBoth);
+      const tracks = [];
+      try {
+        const vStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        vStream.getVideoTracks().forEach(t => tracks.push(t));
+      } catch (errV) {
+        console.warn('Camera not accessible:', errV);
+      }
+      try {
+        const aStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+        aStream.getAudioTracks().forEach(t => tracks.push(t));
+      } catch (errA) {
+        console.warn('Microphone not accessible:', errA);
+      }
+      if (tracks.length > 0) {
+        combinedStream = new MediaStream(tracks);
+      }
+    }
+
+    if (combinedStream) {
+      state.localStream = combinedStream;
+      const hasVideo = combinedStream.getVideoTracks().length > 0;
+      const hasAudio = combinedStream.getAudioTracks().length > 0;
+
+      state.mediaState.cam = hasVideo;
+      state.mediaState.mic = hasAudio;
+      updateCamButtonsUI(hasVideo);
+      updateMicButtonsUI(hasAudio);
+
+      if (hasVideo && DOM.grVideoStream) {
+        DOM.grVideoStream.srcObject = combinedStream;
+        DOM.grVideoStream.play().catch(() => {});
+        if (DOM.grAvatarPlaceholder) DOM.grAvatarPlaceholder.style.display = 'none';
+      } else if (DOM.grAvatarPlaceholder) {
+        DOM.grAvatarPlaceholder.style.display = 'flex';
+      }
+
+      if (hasAudio) {
+        initVoiceVolumeDetection(combinedStream);
+      }
+
+      if (state.isJoined) {
+        renegotiateAllMediaPeers();
+      }
+    } else {
+      state.mediaState.cam = false;
+      state.mediaState.mic = false;
+      updateCamButtonsUI(false);
+      updateMicButtonsUI(false);
+      if (DOM.grAvatarPlaceholder) DOM.grAvatarPlaceholder.style.display = 'flex';
     }
   }
 
@@ -422,8 +478,34 @@
   // ─────────────────────────────────────────────────────────────────
   // MIC & CAM TOGGLE LOGIC
   // ─────────────────────────────────────────────────────────────────
-  function toggleMic() {
-    state.mediaState.mic = !state.mediaState.mic;
+  async function toggleMic() {
+    const nextState = !state.mediaState.mic;
+    if (nextState && (!state.localStream || state.localStream.getAudioTracks().length === 0)) {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          const aStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          });
+          if (!state.localStream) state.localStream = new MediaStream();
+          aStream.getAudioTracks().forEach(track => {
+            state.localStream.addTrack(track);
+          });
+          initVoiceVolumeDetection(state.localStream);
+          renegotiateAllMediaPeers();
+        } catch (err) {
+          console.warn('Không thể bật Micrô:', err);
+          showToast('⚠️ Không truy cập được Micrô (kiểm tra quyền thiết bị hoặc HTTPS/LAN)');
+          updateMicButtonsUI(false);
+          return;
+        }
+      } else {
+        showToast('⚠️ Trình duyệt chặn Micrô do kết nối không an toàn (cần cập nhật desktop_app.py)');
+        updateMicButtonsUI(false);
+        return;
+      }
+    }
+
+    state.mediaState.mic = nextState;
     if (state.localStream) {
       state.localStream.getAudioTracks().forEach(track => {
         track.enabled = state.mediaState.mic;
@@ -450,8 +532,37 @@
     }
   }
 
-  function toggleCam() {
-    state.mediaState.cam = !state.mediaState.cam;
+  async function toggleCam() {
+    const nextState = !state.mediaState.cam;
+    if (nextState && (!state.localStream || state.localStream.getVideoTracks().length === 0)) {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          const vStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+          });
+          if (!state.localStream) state.localStream = new MediaStream();
+          vStream.getVideoTracks().forEach(track => {
+            state.localStream.addTrack(track);
+          });
+          if (DOM.grVideoStream) {
+            DOM.grVideoStream.srcObject = state.localStream;
+            DOM.grVideoStream.play().catch(() => {});
+          }
+          renegotiateAllMediaPeers();
+        } catch (err) {
+          console.warn('Không thể bật Camera:', err);
+          showToast('⚠️ Không truy cập được Camera (kiểm tra quyền thiết bị hoặc app khác đang dùng)');
+          updateCamButtonsUI(false);
+          return;
+        }
+      } else {
+        showToast('⚠️ Trình duyệt chặn Camera do kết nối không an toàn (cần cập nhật desktop_app.py)');
+        updateCamButtonsUI(false);
+        return;
+      }
+    }
+
+    state.mediaState.cam = nextState;
     if (state.localStream) {
       state.localStream.getVideoTracks().forEach(track => {
         track.enabled = state.mediaState.cam;
@@ -507,7 +618,286 @@
     ]
   };
 
-  const pendingIceCandidates = new Map(); // key -> Array<candidate>
+  const pendingIceCandidates = new Map(); // key -> Array<candidate> (Screen Share)
+  const pendingMediaIceCandidates = new Map(); // key -> Array<candidate> (Mic + Cam)
+
+  function storeMediaPeer(keyOrUser, pc) {
+    if (!keyOrUser) return;
+    if (typeof keyOrUser === 'object') {
+      if (keyOrUser.id != null) state.mediaPeers.set(String(keyOrUser.id), pc);
+      if (keyOrUser.username) state.mediaPeers.set(String(keyOrUser.username), pc);
+    } else {
+      state.mediaPeers.set(String(keyOrUser), pc);
+    }
+  }
+
+  function getMediaPeer(keyOrUser) {
+    if (!keyOrUser) return null;
+    if (typeof keyOrUser === 'object') {
+      return (keyOrUser.id != null && state.mediaPeers.get(String(keyOrUser.id))) ||
+             (keyOrUser.username && state.mediaPeers.get(String(keyOrUser.username))) || null;
+    }
+    return state.mediaPeers.get(String(keyOrUser)) || null;
+  }
+
+  function removeMediaPeer(keyOrUser) {
+    const pc = getMediaPeer(keyOrUser);
+    if (pc) {
+      try { pc.close(); } catch (_) {}
+    }
+    if (typeof keyOrUser === 'object' && keyOrUser) {
+      if (keyOrUser.id != null) state.mediaPeers.delete(String(keyOrUser.id));
+      if (keyOrUser.username) {
+        state.mediaPeers.delete(String(keyOrUser.username));
+        state.remoteStreams.delete(keyOrUser.username);
+        removeRemoteAudioElement(keyOrUser.username);
+      }
+    } else if (keyOrUser != null) {
+      state.mediaPeers.delete(String(keyOrUser));
+      state.remoteStreams.delete(String(keyOrUser));
+      removeRemoteAudioElement(String(keyOrUser));
+    }
+  }
+
+  function ensureRemoteAudioElement(username, stream) {
+    if (!username || !stream) return;
+    const audioId = `remote-audio-${username}`;
+    let audioEl = document.getElementById(audioId);
+    if (!audioEl) {
+      audioEl = document.createElement('audio');
+      audioEl.id = audioId;
+      audioEl.className = 'remote-audio-sink';
+      audioEl.autoplay = true;
+      audioEl.playsInline = true;
+      audioEl.style.display = 'none';
+      document.body.appendChild(audioEl);
+    }
+    if (audioEl.srcObject !== stream) {
+      audioEl.srcObject = stream;
+    }
+    audioEl.muted = false;
+    audioEl.volume = 1.0;
+    audioEl.play().catch(err => {
+      console.warn(`⚠️ Audio autoplay bị chặn cho ${username}, sẽ tự phát khi người dùng nhấn chuột:`, err);
+    });
+  }
+
+  function removeRemoteAudioElement(username) {
+    if (!username) return;
+    const audioEl = document.getElementById(`remote-audio-${username}`);
+    if (audioEl) {
+      audioEl.srcObject = null;
+      audioEl.remove();
+    }
+  }
+
+  async function flushPendingMediaIceCandidates(key, pc) {
+    if (!key || !pc) return;
+    const strKey = String(key);
+    const queue = pendingMediaIceCandidates.get(strKey);
+    if (queue && queue.length > 0) {
+      pendingMediaIceCandidates.delete(strKey);
+      for (const cand of queue) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(cand));
+        } catch (err) {
+          console.warn(`Lỗi nạp Media ICE candidate cho ${strKey}:`, err);
+        }
+      }
+    }
+  }
+
+  function attachLocalTracksToMediaPeer(pc, addRecvOnlyTransceivers = true) {
+    let hasAudio = false;
+    let hasVideo = false;
+    if (state.localStream) {
+      state.localStream.getTracks().forEach(track => {
+        if (track.kind === 'audio') hasAudio = true;
+        if (track.kind === 'video') hasVideo = true;
+        pc.addTrack(track, state.localStream);
+      });
+    }
+    // Với bên gửi Offer: luôn mở transceiver recvonly nếu máy mình thiếu mic/cam để vẫn nhận được từ đối phương
+    if (addRecvOnlyTransceivers && typeof pc.addTransceiver === 'function') {
+      if (!hasAudio) {
+        try { pc.addTransceiver('audio', { direction: 'recvonly' }); } catch (_) {}
+      }
+      if (!hasVideo) {
+        try { pc.addTransceiver('video', { direction: 'recvonly' }); } catch (_) {}
+      }
+    }
+  }
+
+  function setupMediaPeerListeners(pc, peerId, peerUsername, peerFullname) {
+    pc.ontrack = (event) => {
+      const targetKey = peerUsername || String(peerId);
+      let remoteStream = state.remoteStreams.get(targetKey);
+      if (!remoteStream) {
+        remoteStream = new MediaStream();
+        state.remoteStreams.set(targetKey, remoteStream);
+      }
+      if (event.track && !remoteStream.getTracks().some(t => t.id === event.track.id)) {
+        remoteStream.addTrack(event.track);
+      }
+      if (event.streams && event.streams[0]) {
+        event.streams[0].getTracks().forEach(t => {
+          if (!remoteStream.getTracks().some(existing => existing.id === t.id)) {
+            remoteStream.addTrack(t);
+          }
+        });
+      }
+      console.log(`🎥🎤 [WebRTC Media] Nhận track ${event.track.kind} từ ${peerFullname || targetKey}`);
+
+      // Gắn audio ra thẻ <audio> cố định trên document.body để không bị ngắt khi render lại video grid
+      if (remoteStream.getAudioTracks().length > 0) {
+        ensureRemoteAudioElement(targetKey, remoteStream);
+      }
+
+      event.track.onunmute = () => {
+        if (remoteStream.getAudioTracks().length > 0) {
+          ensureRemoteAudioElement(targetKey, remoteStream);
+        }
+        renderVideoGrid();
+      };
+      event.track.onended = () => renderVideoGrid();
+      renderVideoGrid();
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({
+          type: 'SIGNAL',
+          data: {
+            to_id: peerId,
+            to_user: peerUsername,
+            signal_type: 'candidate',
+            signal: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
+            is_screen: false
+          }
+        }));
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log(`📡 [WebRTC Media] Kết nối với ${peerUsername || peerId}: ${pc.connectionState}`);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (peerUsername) state.remoteStreams.delete(peerUsername);
+        renderVideoGrid();
+      }
+    };
+  }
+
+  async function createMediaOfferForUser(targetUser) {
+    if (!targetUser || targetUser.type === 'tcp') return;
+    console.log(`🎥🎤 [WebRTC Media] Gửi Offer Mic/Cam tới ${targetUser.username} (#${targetUser.id})`);
+
+    removeMediaPeer(targetUser);
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    storeMediaPeer(targetUser, pc);
+    attachLocalTracksToMediaPeer(pc);
+    setupMediaPeerListeners(pc, targetUser.id, targetUser.username, targetUser.fullname);
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({
+          type: 'SIGNAL',
+          data: {
+            to_id: targetUser.id,
+            to_user: targetUser.username,
+            signal_type: 'offer',
+            signal: offer.toJSON ? offer.toJSON() : { type: offer.type, sdp: offer.sdp },
+            is_screen: false
+          }
+        }));
+      }
+    } catch (err) {
+      console.warn('Lỗi tạo Media Offer tới', targetUser.username, err);
+    }
+  }
+
+  function renegotiateAllMediaPeers() {
+    if (!state.isJoined) return;
+    state.participants.forEach(user => {
+      if (user.type !== 'tcp') {
+        createMediaOfferForUser(user);
+      }
+    });
+  }
+
+  async function handleMediaSignalMessage(data) {
+    const fromId = data.from_id;
+    const fromUser = data.from_user;
+    const fromFullname = data.from_fullname || fromUser;
+    const signalType = data.signal_type;
+    const signal = data.signal;
+
+    if (signalType === 'offer') {
+      console.log(`🎥🎤 [WebRTC Media] Nhận Offer Mic/Cam từ ${fromFullname} (#${fromId})`);
+      const oldPc = getMediaPeer(fromId) || getMediaPeer(fromUser);
+      if (oldPc) {
+        try { oldPc.close(); } catch (_) {}
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      if (fromId != null) storeMediaPeer(fromId, pc);
+      if (fromUser) storeMediaPeer(fromUser, pc);
+      setupMediaPeerListeners(pc, fromId, fromUser, fromFullname);
+
+      try {
+        // Unified Plan: Answerer PHẢI gọi setRemoteDescription TRƯỚC khi addTrack để khớp đúng m-line audio/video
+        await pc.setRemoteDescription(new RTCSessionDescription(signal));
+        attachLocalTracksToMediaPeer(pc, false);
+        if (fromId != null) await flushPendingMediaIceCandidates(fromId, pc);
+        if (fromUser) await flushPendingMediaIceCandidates(fromUser, pc);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({
+            type: 'SIGNAL',
+            data: {
+              to_id: fromId,
+              to_user: fromUser,
+              signal_type: 'answer',
+              signal: answer.toJSON ? answer.toJSON() : { type: answer.type, sdp: answer.sdp },
+              is_screen: false
+            }
+          }));
+        }
+      } catch (err) {
+        console.warn('Lỗi xử lý Media Offer từ', fromUser, err);
+      }
+    } else if (signalType === 'answer') {
+      const pc = getMediaPeer(fromId) || getMediaPeer(fromUser);
+      if (pc) {
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(signal));
+          if (fromId != null) await flushPendingMediaIceCandidates(fromId, pc);
+          if (fromUser) await flushPendingMediaIceCandidates(fromUser, pc);
+        } catch (err) {
+          console.warn('Lỗi nạp Media Answer từ', fromUser, err);
+        }
+      }
+    } else if (signalType === 'candidate') {
+      const pc = getMediaPeer(fromId) || getMediaPeer(fromUser);
+      if (pc && pc.remoteDescription && pc.remoteDescription.type) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(signal));
+        } catch (err) {
+          console.warn('Lỗi thêm Media ICE candidate từ', fromUser, err);
+        }
+      } else {
+        const qKey = String(fromId != null ? fromId : fromUser);
+        if (!pendingMediaIceCandidates.has(qKey)) {
+          pendingMediaIceCandidates.set(qKey, []);
+        }
+        pendingMediaIceCandidates.get(qKey).push(signal);
+      }
+    }
+  }
 
   function storePeer(keyOrUser, pc) {
     if (!keyOrUser) return;
@@ -573,7 +963,8 @@
             to_id: targetUser.id,
             to_user: targetUser.username,
             signal_type: 'candidate',
-            signal: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate
+            signal: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
+            is_screen: true
           }
         }));
       }
@@ -618,6 +1009,12 @@
     const signal = data.signal;
 
     if (!signalType || !signal) return;
+
+    // Phân luồng rõ ràng giữa WebRTC Mic/Cam (is_screen=false) và Chia sẻ màn hình (is_screen=true)
+    if (!data.is_screen) {
+      await handleMediaSignalMessage(data);
+      return;
+    }
 
     if (signalType === 'offer') {
       console.log(`📡 [WebRTC] Nhận được Offer màn hình từ ${data.from_fullname || fromUser} (#${fromId})`);
@@ -668,7 +1065,8 @@
               to_id: fromId,
               to_user: fromUser,
               signal_type: 'candidate',
-              signal: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate
+              signal: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
+              is_screen: true
             }
           }));
         }
@@ -694,7 +1092,8 @@
               to_id: fromId,
               to_user: fromUser,
               signal_type: 'answer',
-              signal: answer.toJSON ? answer.toJSON() : { type: answer.type, sdp: answer.sdp }
+              signal: answer.toJSON ? answer.toJSON() : { type: answer.type, sdp: answer.sdp },
+              is_screen: true
             }
           }));
           console.log(`📡 [WebRTC] Đã gửi Answer phản hồi cho ${fromUser}`);
@@ -874,7 +1273,14 @@
   // ─────────────────────────────────────────────────────────────────
   // WEBSOCKET & DUAL PROTOCOL INTEGRATION
   // ─────────────────────────────────────────────────────────────────
-  function connectWebSocket(username) {
+  function connectWebSocket(username, fullname = '') {
+    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+      try {
+        state.ws.onclose = null;
+        state.ws.close();
+      } catch (_) {}
+    }
+
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const token = (window.authManager && window.authManager.getToken()) || '';
     const wsUrl = `${protocol}//${location.host}/ws?room=${encodeURIComponent(state.roomCode)}&token=${encodeURIComponent(token)}`;
@@ -888,6 +1294,7 @@
         type: 'JOIN',
         data: {
           username: username,
+          fullname: fullname || username,
           room: state.roomCode,
           token: token
         }
@@ -916,7 +1323,7 @@
       clearInterval(state.pingInterval);
       if (state.isJoined) {
         showToast('Kết nối bị gián đoạn. Đang kết nối lại...');
-        setTimeout(() => connectWebSocket(username), 3000);
+        setTimeout(() => connectWebSocket(username, fullname), 3000);
       }
     };
 
@@ -934,11 +1341,18 @@
         state.clientId = data.client_id;
         state.isHost = data.is_host || false;
         state.roomTitle = data.room_title || state.roomCode;
+        if (data.username) {
+          state.username = data.username;
+        }
         if (state.currentUser) {
+          if (data.username) state.currentUser.username = data.username;
+          if (data.fullname) state.currentUser.fullname = data.fullname;
           state.currentUser.is_host = state.isHost;
           state.currentUser.avatar_color = data.avatar_color || state.currentUser.avatar_color;
         }
-        renderLocalTile();
+        sendMediaState();
+        renderVideoGrid();
+        updateParticipantsUI();
         if (window.soundFX) window.soundFX.playJoin();
         showToast(`Đã tham gia cuộc họp ${state.roomTitle}`);
         break;
@@ -997,12 +1411,24 @@
 
   function handleOnlineList(data) {
     const usersDetail = data.users_detail || [];
-    const myUsername = state.currentUser ? state.currentUser.username : '';
+    const myUsername = (state.currentUser && state.currentUser.username) || state.username || '';
 
+    const prevParticipants = new Map(state.participants);
     state.participants.clear();
     usersDetail.forEach(u => {
-      if (u.username !== myUsername) {
+      const isSelf = (state.clientId != null && u.id === state.clientId)
+        || (myUsername && u.username === myUsername);
+      if (!isSelf) {
         state.participants.set(u.username, u);
+
+        // Tự động thiết lập WebRTC P2P Mic & Camera (Client có ID nhỏ hơn chủ động gửi Offer để tránh xung đột)
+        if (u.type !== 'tcp' && state.clientId != null && u.id != null) {
+          const existingMediaPc = getMediaPeer(u);
+          if (!existingMediaPc && Number(state.clientId) < Number(u.id)) {
+            createMediaOfferForUser(u);
+          }
+        }
+
         // Nếu mình đang chia sẻ màn hình, tự động kết nối WebRTC gửi stream cho người mới vào
         if (state.mediaState.screen && state.screenStream) {
           const key = String(u.id || u.username);
@@ -1010,6 +1436,13 @@
             createPeerOfferForUser(u, state.screenStream);
           }
         }
+      }
+    });
+
+    // Dọn dẹp kết nối WebRTC của thành viên đã rời phòng
+    prevParticipants.forEach((oldUser, uname) => {
+      if (!state.participants.has(uname)) {
+        removeMediaPeer(oldUser);
       }
     });
 
@@ -1178,6 +1611,7 @@
         DOM.meetGridContainer.appendChild(tile);
       } else {
         updateTileContent(tile, {
+          username: user.username,
           fullname: user.fullname || user.username,
           isLocal: false,
           avatar_color: remoteColorInfo.color,
@@ -1239,8 +1673,15 @@
       html += `<div class="tile-hand-badge">✋ Giơ tay</div>`;
     }
 
-    // Video or Avatar
-    if (info.isLocal && state.localStream && isCamOn) {
+    const remoteStream = !info.isLocal && info.username ? state.remoteStreams.get(info.username) : null;
+    const hasRemoteVideo = Boolean(remoteStream && remoteStream.getVideoTracks().some(t => t.readyState === 'live'));
+    const hasRemoteAudio = Boolean(remoteStream && remoteStream.getAudioTracks().some(t => t.readyState === 'live'));
+    const hasLocalVideo = Boolean(info.isLocal && state.localStream && state.localStream.getVideoTracks().some(t => t.readyState === 'live'));
+
+    // Video or Avatar (âm thanh đối phương phát ổn định qua thẻ <audio> riêng trên document.body)
+    if (hasLocalVideo && isCamOn) {
+      html += `<video class="tile-video-elem" autoplay playsinline muted></video>`;
+    } else if (!info.isLocal && hasRemoteVideo && isCamOn) {
       html += `<video class="tile-video-elem" autoplay playsinline muted></video>`;
     } else {
       const initial = info.avatar_initial || getInitials(info.fullname);
@@ -1279,12 +1720,23 @@
 
     tile.innerHTML = html;
 
-    // Attach local stream to video if cam is on
-    if (info.isLocal && state.localStream && isCamOn) {
+    // Attach stream to video element (âm thanh đối phương được phát qua thẻ <audio> cố định)
+    if (hasLocalVideo && isCamOn) {
       const vid = tile.querySelector('video');
       if (vid) {
+        vid.muted = true;
         vid.srcObject = state.localStream;
         vid.play().catch(() => {});
+      }
+    } else if (!info.isLocal && remoteStream) {
+      const vid = tile.querySelector('video');
+      if (vid) {
+        vid.muted = true;
+        vid.srcObject = remoteStream;
+        vid.play().catch(() => {});
+      }
+      if (hasRemoteAudio && info.username) {
+        ensureRemoteAudioElement(info.username, remoteStream);
       }
     }
   }
@@ -1753,6 +2205,7 @@
   // JOIN MEETING ACTION
   // ─────────────────────────────────────────────────────────────────
   async function joinMeeting(withScreen = false) {
+    if (state.isJoined) return;
     let name = '';
     let username = '';
 
@@ -1786,8 +2239,8 @@
     DOM.meetMainStage.style.display = 'flex';
     DOM.meetBottomBar.style.display = 'flex';
 
-    // Connect WebSocket
-    connectWebSocket(name);
+    // Connect WebSocket (gửi đúng username định danh kèm fullname hiển thị)
+    connectWebSocket(username, name);
 
     // Initial render of local tile
     renderVideoGrid();
@@ -1804,6 +2257,18 @@
   function endCall() {
     if (confirm('Bạn có chắc chắn muốn rời khỏi cuộc gọi?')) {
       state.isJoined = false;
+
+      // Đóng toàn bộ WebRTC connections
+      state.mediaPeers.forEach(pc => {
+        try { pc.close(); } catch (_) {}
+      });
+      state.mediaPeers.clear();
+      state.remoteStreams.forEach((_, uname) => removeRemoteAudioElement(uname));
+      state.remoteStreams.clear();
+      state.peerConnections.forEach(pc => {
+        try { pc.close(); } catch (_) {}
+      });
+      state.peerConnections.clear();
 
       // Stop all media tracks
       if (state.localStream) {
@@ -1828,6 +2293,15 @@
   // EVENT LISTENERS BINDING
   // ─────────────────────────────────────────────────────────────────
   function bindEvents() {
+    // Đảm bảo mở khóa phát âm thanh đối phương ngay khi người dùng tương tác
+    document.addEventListener('click', () => {
+      document.querySelectorAll('audio.remote-audio-sink').forEach(el => {
+        if (el.paused && el.srcObject) {
+          el.play().catch(() => {});
+        }
+      });
+    }, { passive: true });
+
     // Green Room Controls
     if (DOM.grBtnMic) DOM.grBtnMic.addEventListener('click', toggleMic);
     if (DOM.grBtnCam) DOM.grBtnCam.addEventListener('click', toggleCam);
@@ -1862,14 +2336,20 @@
         handleLogout();
       });
     }
-    if (DOM.btnCloseAuth) DOM.btnCloseAuth.addEventListener('click', closeAuthModal);
-    if (DOM.modalAuth) {
-      DOM.modalAuth.addEventListener('click', (e) => {
-        if (e.target === DOM.modalAuth) closeAuthModal();
+    if (DOM.btnCloseLogin) DOM.btnCloseLogin.addEventListener('click', closeAuthModal);
+    if (DOM.btnCloseRegister) DOM.btnCloseRegister.addEventListener('click', closeAuthModal);
+    if (DOM.modalLogin) {
+      DOM.modalLogin.addEventListener('click', (e) => {
+        if (e.target === DOM.modalLogin) closeAuthModal();
       });
     }
-    if (DOM.tabLogin) DOM.tabLogin.addEventListener('click', () => openAuthModal('login'));
-    if (DOM.tabRegister) DOM.tabRegister.addEventListener('click', () => openAuthModal('register'));
+    if (DOM.modalRegister) {
+      DOM.modalRegister.addEventListener('click', (e) => {
+        if (e.target === DOM.modalRegister) closeAuthModal();
+      });
+    }
+    if (DOM.btnSwitchToRegister) DOM.btnSwitchToRegister.addEventListener('click', () => openAuthModal('register'));
+    if (DOM.btnSwitchToLogin) DOM.btnSwitchToLogin.addEventListener('click', () => openAuthModal('login'));
     if (DOM.formLogin) DOM.formLogin.addEventListener('submit', handleLoginSubmit);
     if (DOM.formRegister) DOM.formRegister.addEventListener('submit', handleRegisterSubmit);
 
@@ -2147,39 +2627,31 @@
     }
   }
 
-  function openAuthModal(tab = 'login') {
-    const modal = document.getElementById('modalAuth') || DOM.modalAuth;
-    if (!modal) return;
-    modal.classList.remove('hidden');
+  function openAuthModal(mode = 'login') {
+    closeAuthModal();
 
     const loginAlert = document.getElementById('loginAlert') || DOM.loginAlert;
     const registerAlert = document.getElementById('registerAlert') || DOM.registerAlert;
     if (loginAlert) loginAlert.classList.add('hidden');
     if (registerAlert) registerAlert.classList.add('hidden');
 
-    const tabLogin = document.getElementById('tabLogin') || DOM.tabLogin;
-    const tabRegister = document.getElementById('tabRegister') || DOM.tabRegister;
-    const formLogin = document.getElementById('formLogin') || DOM.formLogin;
-    const formRegister = document.getElementById('formRegister') || DOM.formRegister;
+    const modalLogin = document.getElementById('modalLogin') || DOM.modalLogin;
+    const modalRegister = document.getElementById('modalRegister') || DOM.modalRegister;
 
-    if (tab === 'login') {
-      tabLogin?.classList.add('active');
-      tabRegister?.classList.remove('active');
-      formLogin?.classList.remove('hidden');
-      formRegister?.classList.add('hidden');
-      setTimeout(() => document.getElementById('loginUsername')?.focus(), 50);
-    } else {
-      tabLogin?.classList.remove('active');
-      tabRegister?.classList.add('active');
-      formLogin?.classList.add('hidden');
-      formRegister?.classList.remove('hidden');
+    if (mode === 'register') {
+      if (modalRegister) modalRegister.classList.remove('hidden');
       setTimeout(() => document.getElementById('regFullname')?.focus(), 50);
+    } else {
+      if (modalLogin) modalLogin.classList.remove('hidden');
+      setTimeout(() => document.getElementById('loginUsername')?.focus(), 50);
     }
   }
 
   function closeAuthModal() {
-    const modal = document.getElementById('modalAuth') || DOM.modalAuth;
-    if (modal) modal.classList.add('hidden');
+    const modalLogin = document.getElementById('modalLogin') || DOM.modalLogin;
+    const modalRegister = document.getElementById('modalRegister') || DOM.modalRegister;
+    if (modalLogin) modalLogin.classList.add('hidden');
+    if (modalRegister) modalRegister.classList.add('hidden');
   }
 
   async function handleLoginSubmit(e) {

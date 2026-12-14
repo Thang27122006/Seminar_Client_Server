@@ -65,11 +65,13 @@ class NetSphereHome {
     // Active Rooms List
     this.activeRoomsList = document.getElementById('activeRoomsList');
 
-    // Auth Modal
-    this.modalAuth = document.getElementById('modalAuth');
-    this.btnCloseAuth = document.getElementById('btnCloseAuth');
-    this.tabLogin = document.getElementById('tabLogin');
-    this.tabRegister = document.getElementById('tabRegister');
+    // Auth Modals (Tách riêng Đăng nhập & Đăng ký)
+    this.modalLogin = document.getElementById('modalLogin');
+    this.modalRegister = document.getElementById('modalRegister');
+    this.btnCloseLogin = document.getElementById('btnCloseLogin');
+    this.btnCloseRegister = document.getElementById('btnCloseRegister');
+    this.btnSwitchToRegister = document.getElementById('btnSwitchToRegister');
+    this.btnSwitchToLogin = document.getElementById('btnSwitchToLogin');
     this.formLogin = document.getElementById('formLogin');
     this.formRegister = document.getElementById('formRegister');
     this.loginAlert = document.getElementById('loginAlert');
@@ -254,22 +256,30 @@ class NetSphereHome {
       localStorage.setItem('netsphere_theme', next);
     });
 
-    // Modal Auth tabs
-    this.tabLogin?.addEventListener('click', () => this.switchAuthTab('login'));
-    this.tabRegister?.addEventListener('click', () => this.switchAuthTab('register'));
-    this.btnCloseAuth?.addEventListener('click', () => this.closeAuthModal());
-    this.modalAuth?.addEventListener('click', (e) => {
-      if (e.target === this.modalAuth) this.closeAuthModal();
+    // Modal Đăng nhập & Đăng ký riêng biệt
+    this.btnCloseLogin?.addEventListener('click', () => this.closeAuthModal());
+    this.btnCloseRegister?.addEventListener('click', () => this.closeAuthModal());
+    this.btnSwitchToRegister?.addEventListener('click', () => this.openAuthModal('register'));
+    this.btnSwitchToLogin?.addEventListener('click', () => this.openAuthModal('login'));
+    this.modalLogin?.addEventListener('click', (e) => {
+      if (e.target === this.modalLogin) this.closeAuthModal();
+    });
+    this.modalRegister?.addEventListener('click', (e) => {
+      if (e.target === this.modalRegister) this.closeAuthModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.closeAuthModal();
     });
 
     // Submit Đăng Nhập
     this.formLogin?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const username = document.getElementById('loginUsername').value.trim();
-      const password = document.getElementById('loginPassword').value.trim();
+      const username = document.getElementById('loginUsername')?.value.trim() || '';
+      const password = document.getElementById('loginPassword')?.value.trim() || '';
 
       const res = await window.authManager.login(username, password);
       if (res.success) {
+        this.formLogin?.reset();
         this.closeAuthModal();
         this.renderUserBadge();
         this.showToast(`Chào mừng ${res.user.fullname}! Đăng nhập thành công.`, 'success');
@@ -281,11 +291,11 @@ class NetSphereHome {
     // Submit Đăng Ký
     this.formRegister?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const fullname = document.getElementById('regFullname').value.trim();
-      const username = document.getElementById('regUsername').value.trim();
-      const email = document.getElementById('regEmail').value.trim();
-      const password = document.getElementById('regPassword').value.trim();
-      const confirmPwd = document.getElementById('regConfirmPassword').value.trim();
+      const fullname = document.getElementById('regFullname')?.value.trim() || '';
+      const username = document.getElementById('regUsername')?.value.trim() || '';
+      const email = document.getElementById('regEmail')?.value.trim() || '';
+      const password = document.getElementById('regPassword')?.value.trim() || '';
+      const confirmPwd = document.getElementById('regConfirmPassword')?.value.trim() || '';
 
       if (password !== confirmPwd) {
         this.showAuthError(this.registerAlert, "Mật khẩu xác nhận không khớp!");
@@ -294,6 +304,7 @@ class NetSphereHome {
 
       const res = await window.authManager.register(username, password, fullname, email);
       if (res.success) {
+        this.formRegister?.reset();
         this.closeAuthModal();
         this.renderUserBadge();
         this.showToast(`Tạo tài khoản thành công! Xin chào ${res.user.fullname}`, 'success');
@@ -426,29 +437,20 @@ class NetSphereHome {
     }
   }
 
-  openAuthModal(tab = 'login') {
-    this.switchAuthTab(tab);
-    this.modalAuth?.classList.remove('hidden');
-    this.hideAuthErrors();
+  openAuthModal(mode = 'login') {
+    this.closeAuthModal();
+    if (mode === 'register') {
+      this.modalRegister?.classList.remove('hidden');
+      setTimeout(() => document.getElementById('regFullname')?.focus(), 50);
+    } else {
+      this.modalLogin?.classList.remove('hidden');
+      setTimeout(() => document.getElementById('loginUsername')?.focus(), 50);
+    }
   }
 
   closeAuthModal() {
-    this.modalAuth?.classList.add('hidden');
-    this.hideAuthErrors();
-  }
-
-  switchAuthTab(tab) {
-    if (tab === 'login') {
-      this.tabLogin?.classList.add('active');
-      this.tabRegister?.classList.remove('active');
-      this.formLogin?.classList.remove('hidden');
-      this.formRegister?.classList.add('hidden');
-    } else {
-      this.tabRegister?.classList.add('active');
-      this.tabLogin?.classList.remove('active');
-      this.formRegister?.classList.remove('hidden');
-      this.formLogin?.classList.add('hidden');
-    }
+    this.modalLogin?.classList.add('hidden');
+    this.modalRegister?.classList.add('hidden');
     this.hideAuthErrors();
   }
 

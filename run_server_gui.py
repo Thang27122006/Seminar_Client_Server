@@ -24,9 +24,9 @@ if sys.platform == 'win32' and hasattr(sys.stdout, 'reconfigure'):
     except Exception:
         pass
 
-# Tự động chuyển đổi sang môi trường ảo .venv nếu chưa kích hoạt
+# Tự động chuyển đổi sang môi trường ảo .venv nếu chưa kích hoạt (chỉ áp dụng trên Linux/macOS)
 VENV_PYTHON = os.path.join(BASE_DIR, '.venv', 'bin', 'python3')
-if os.path.exists(VENV_PYTHON) and sys.executable != VENV_PYTHON:
+if sys.platform != 'win32' and os.path.exists(VENV_PYTHON) and sys.executable != VENV_PYTHON:
     try:
         import aiohttp
     except ImportError:
